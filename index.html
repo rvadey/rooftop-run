@@ -11,7 +11,8 @@
     --orange:#FF7F00; --orange-soft:#FFB566; --red:#C8102E; --white:#FFFFFF;
     --muted:#9DB8AD; --mint:#E8F1EC;
   }
-  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  input{-webkit-user-select:text;user-select:text}
   html,body{margin:0;height:100%;background:var(--bg-deep);color:var(--white);
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Calibri,Arial,sans-serif;overflow:hidden;
     overscroll-behavior:none;touch-action:manipulation}
@@ -158,7 +159,7 @@ const FIREBASE_CONFIG = {
 const TXT = {
   en: {
     kicker: "PMCI Christmas 2026", title: "Rooftop RTU Run", lang: "Language", name: "Your name", namePh: "e.g. Carlos",
-    cont: "Continue", top: "Today's top 10", empty: "No scores yet. Be the first!", footer: "Built with AI for the PMCI crew",
+    cont: "Continue", top: "Today's top 10", empty: "No scores yet. Be the first!", footer: "Built by RV",
     online: (n) => n + (n === 1 ? " player here" : " players here"), offline: "Playing offline", connecting: "Connecting…",
     how: "How to play", start: "Start", back: "Back", again: "Play again", home: "Home", best: "Best",
     newBest: "New personal best!", yourBest: (s) => "Your best today: " + s, go: "GO!",
@@ -177,7 +178,7 @@ const TXT = {
   },
   es: {
     kicker: "Navidad PMCI 2026", title: "Carrera en los techos", lang: "Idioma", name: "Tu nombre", namePh: "ej. Carlos",
-    cont: "Continuar", top: "Los 10 mejores de hoy", empty: "Todavía no hay puntajes. ¡Sé el primero!", footer: "Hecho con IA para el equipo de PMCI",
+    cont: "Continuar", top: "Los 10 mejores de hoy", empty: "Todavía no hay puntajes. ¡Sé el primero!", footer: "Hecho por RV",
     online: (n) => n + (n === 1 ? " jugador aquí" : " jugadores aquí"), offline: "Jugando sin conexión", connecting: "Conectando…",
     how: "Cómo jugar", start: "Empezar", back: "Atrás", again: "Jugar otra vez", home: "Inicio", best: "Récord",
     newBest: "¡Nuevo récord personal!", yourBest: (s) => "Tu récord de hoy: " + s, go: "¡YA!",
@@ -1002,6 +1003,11 @@ resetCourse(); for (let i = 0; i < 8; i++) genNext();
 requestAnimationFrame(frame);
 
 cv.addEventListener("pointerdown", (e) => { e.preventDefault(); jump(); });
+cv.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });       // stop double-tap zoom/selection
+cv.addEventListener("touchend", (e) => e.preventDefault(), { passive: false });
+cv.addEventListener("dblclick", (e) => e.preventDefault());
+document.addEventListener("selectstart", (e) => { if (e.target.tagName !== "INPUT") e.preventDefault(); });
+document.addEventListener("contextmenu", (e) => { if (state.mode === "play") e.preventDefault(); });
 window.addEventListener("keydown", (e) => { if ((e.code === "Space" || e.code === "ArrowUp") && state.mode === "play") { e.preventDefault(); jump(); } if (e.code === "KeyM") setSound(!audio.on); });
 
 $("name").value = store.get("rrr_name", "");
