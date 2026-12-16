@@ -68,6 +68,7 @@
   #hud .s{font-size:32px;font-variant-numeric:tabular-nums;line-height:1}
   #hud .b{font-size:12px;color:var(--mint);font-weight:600}
   #hud .o{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--mint);font-weight:700;background:rgba(10,42,33,.6);padding:5px 10px;border-radius:999px}
+  #mute{pointer-events:auto;width:auto;margin:0;padding:5px 9px;font-size:16px;border-radius:999px;background:rgba(10,42,33,.6);box-shadow:none;color:#fff}
   #toast{position:fixed;left:50%;top:36%;transform:translate(-50%,-50%);font-size:72px;font-weight:900;color:var(--orange);
     text-shadow:0 4px 18px rgba(0,0,0,.65);pointer-events:none;text-align:center;line-height:1;font-family:"Century Gothic",Futura,-apple-system,sans-serif}
 </style>
@@ -77,7 +78,7 @@
 
 <div id="hud" class="hidden">
   <div><div class="s" id="hudScore">0</div><div class="b" id="hudBest"></div></div>
-  <div class="o"><span class="dot" id="hudDot"></span><span id="hudOnline">1</span></div>
+  <div style="display:flex;gap:8px;align-items:center"><button id="mute" aria-label="Sound">🔊</button><div class="o"><span class="dot" id="hudDot"></span><span id="hudOnline">1</span></div></div>
 </div>
 <div id="toast" class="hidden"></div>
 
@@ -165,11 +166,14 @@ const TXT = {
       ["tap", "Tap anywhere to jump."],
       ["double", "Tap again in the air for a double jump."],
       ["items", "Grab filters (+10) and wrenches (+25)."],
-      ["rtu", "Land on top of RTUs. Don't run into them."],
+      ["rtu", "Roof equipment is in the way: RTUs, fans, condensers, ducts, pipes. Jump over it or land on top."],
       ["bolt", "When a storm cloud glows, lightning is coming. Don't be under it."],
       ["speed", "It starts slow and keeps getting faster."],
     ],
-    crash: { fall: "Fell off the roof!", wall: "Hit the parapet!", rtu: "Ran into an RTU!", bolt: "Zapped by lightning!" },
+    crash: { fall: "Fell off the roof!", wall: "Hit the parapet!", bolt: "Zapped by lightning!",
+      rtu: "Ran into an RTU!", exhaust: "Ran into an exhaust fan!", labfan: "Ran into a lab exhaust fan!", cu: "Ran into a condensing unit!",
+      mau: "Ran into a make-up air unit!", duct: "Tripped over the ductwork!", pipe: "Tripped over the piping!" },
+    sound: "Sound", faster: "Faster!",
   },
   es: {
     kicker: "Navidad PMCI 2026", title: "Carrera en los techos", lang: "Idioma", name: "Tu nombre", namePh: "ej. Carlos",
@@ -181,11 +185,14 @@ const TXT = {
       ["tap", "Toca la pantalla para saltar."],
       ["double", "Toca otra vez en el aire para un doble salto."],
       ["items", "Agarra filtros (+10) y llaves (+25)."],
-      ["rtu", "Cae encima de las RTUs. No choques con ellas."],
+      ["rtu", "Hay equipo en el techo: RTUs, extractores, condensadoras, ductos, tuberías. Sáltalo o cae encima."],
       ["bolt", "Cuando la nube brilla, viene un rayo. No estés debajo."],
       ["speed", "Empieza lento y se va haciendo más rápido."],
     ],
-    crash: { fall: "¡Te caíste del techo!", wall: "¡Chocaste con el muro!", rtu: "¡Chocaste con una RTU!", bolt: "¡Te cayó un rayo!" },
+    crash: { fall: "¡Te caíste del techo!", wall: "¡Chocaste con el muro!", bolt: "¡Te cayó un rayo!",
+      rtu: "¡Chocaste con una RTU!", exhaust: "¡Chocaste con un extractor!", labfan: "¡Chocaste con un extractor de laboratorio!", cu: "¡Chocaste con una condensadora!",
+      mau: "¡Chocaste con una unidad de aire de reposición!", duct: "¡Tropezaste con el ducto!", pipe: "¡Tropezaste con la tubería!" },
+    sound: "Sonido", faster: "¡Más rápido!",
   },
 };
 
@@ -270,7 +277,7 @@ let lastSend = 0;
 function sendPresence(force) {
   if (!net.ok || !net.fb) return;
   const now = performance.now(); if (!force && now - lastSend < 250) return; lastSend = now;
-  net.fb.set(net.presRef, { n: myName() || "?", st: state.mode, d: Math.round(state.dist), y: Math.round(state.py), t: net.fb.serverTimestamp() }).catch(() => {});
+  net.fb.set(net.presRef, { n: myName() || "?", st: state.mode, d: 0, t: net.fb.serverTimestamp() }).catch(() => {});
 }
 function submitScore(s) {
   const k = "rrr_best_" + DAY; if (s > Number(store.get(k, 0))) store.set(k, String(s));
@@ -303,27 +310,55 @@ function renderBoards() {
 }
 
 // ---------------------------------------------------------------------------
-// Course (same for everyone today, so ghosts line up)
+// Course (random every run) + roof equipment
 // ---------------------------------------------------------------------------
+// boxes are collision blocks relative to the unit (dx from unit x, w, h above roof); every top is landable
+const EQUIP = {
+  exhaust: { w: 28, boxes: [[0, 28, 24]], from: 1, weight: 3 },
+  pipe:    { w: 96, boxes: [[0, 96, 18]], from: 1, weight: 2 },
+  cu:      { w: 38, boxes: [[0, 38, 30]], from: 2, weight: 3 },
+  rtu:     { w: 46, boxes: [[0, 46, 32]], from: 2, weight: 3 },
+  duct:    { w: 112, boxes: [[0, 112, 30]], from: 3, weight: 2 },
+  mau:     { w: 84, boxes: [[0, 84, 38]], from: 5, weight: 2 },
+  labfan:  { w: 34, boxes: [[0, 34, 20], [11, 12, 66]], from: 6, weight: 2 },
+};
 const course = { rng: null, b: [] };
 function resetCourse() {
-  course.rng = mulberry32(hashStr("pmci-" + DAY));
-  course.b = [{ x: -400, w: 1000, h: 120, rtus: [], items: [], bolt: null, seed: 1, tone: 0 }];
+  course.rng = mulberry32((Math.random() * 4294967295) >>> 0);
+  course.b = [{ x: -400, w: 1000, h: 120, obs: [], items: [], bolt: null, seed: 1, tone: 0 }];
+}
+function pickKind(r, i) {
+  const pool = Object.entries(EQUIP).filter(([, e]) => i >= e.from);
+  let tot = pool.reduce((a, [, e]) => a + e.weight, 0), x = r() * tot;
+  for (const [k, e] of pool) { x -= e.weight; if (x <= 0) return k; }
+  return pool[0][0];
 }
 function genNext() {
   const r = course.rng, prev = course.b[course.b.length - 1], i = course.b.length;
   const gap = 34 + r() * 46 + Math.min(60, i * 1.1);
-  const w = 200 + r() * 260;
+  const w = 200 + r() * 280;
   let h = prev.h + (r() * 2 - 1) * 60; h = Math.max(80, Math.min(220, h)); h = Math.min(h, prev.h + 66);
   const x = prev.x + prev.w + gap;
-  const b = { x, w, h, rtus: [], items: [], bolt: null, seed: Math.floor(r() * 1e9), tone: Math.floor(r() * 3) };
-  if (i > 1 && w > 250 && r() < 0.6) b.rtus.push({ x: x + 80 + r() * (w - 180), w: 44, h: 30 });
-  if (i > 4 && r() < 0.2 + Math.min(0.15, i * 0.004)) b.bolt = { x: x + w * (0.35 + r() * 0.3), phase: r() * 3.2 };
+  const b = { x, w, h, obs: [], items: [], bolt: null, seed: Math.floor(r() * 1e9), tone: Math.floor(r() * 3) };
+  if (i > 1) {
+    let cur = x + 75 + r() * 40;
+    const maxN = i < 6 ? 1 : 2, chance = i < 6 ? 0.6 : 0.8;
+    while (b.obs.length < maxN && r() < chance) {
+      const kind = pickKind(r, i), e = EQUIP[kind];
+      if (cur + e.w > x + w - 45) break;
+      b.obs.push({ kind, x: cur, w: e.w, boxes: e.boxes, top: Math.max(...e.boxes.map((q) => q[2])) });
+      cur += e.w + 95 + r() * 70;
+    }
+  }
+  if (i > 4 && r() < 0.2 + Math.min(0.15, i * 0.004)) {
+    const bx = x + w * (0.3 + r() * 0.4);
+    if (!b.obs.some((o) => bx > o.x - 30 && bx < o.x + o.w + 30)) b.bolt = { x: bx, phase: r() * 3.2 };
+  }
   const n = 2 + Math.floor(r() * 3);
   for (let k = 0; k < n; k++) {
     const ix = x + 34 + (k + 0.5) * ((w - 68) / n);
-    const nearRtu = b.rtus.some((u) => ix > u.x - 22 && ix < u.x + u.w + 22);
-    b.items.push({ x: ix, y: h + (nearRtu ? 66 : 30 + r() * 55), type: r() < 0.72 ? "filter" : "wrench", got: false });
+    const over = b.obs.find((o) => ix > o.x - 22 && ix < o.x + o.w + 22);
+    b.items.push({ x: ix, y: h + (over ? over.top + 34 : 30 + r() * 55), type: r() < 0.72 ? "filter" : "wrench", got: false });
   }
   course.b.push(b);
 }
@@ -344,8 +379,10 @@ const particles = [];
 
 function showScreen(id) { for (const s of ["home", "how", "over"]) $(s).classList.toggle("hidden", s !== id); $("hud").classList.toggle("hidden", id !== null); }
 function startRun() {
+  audioInit(); music.stop(); setTimeout(() => sfx.beep(523), 30);
   resetCourse();
   Object.assign(state, { mode: "play", dist: 0, speed: V0, py: 120, vy: 0, grounded: true, jumps: 0, bonus: 0, run: 0, countdown: 3, shake: 0, flash: 0, land: 0 });
+  nextMilestone = 400;
   particles.length = 0;
   showScreen(null);
   const best = Number(store.get("rrr_best_" + DAY, 0));
@@ -355,6 +392,7 @@ function startRun() {
 function crash(why) {
   if (state.mode !== "play") return;
   state.mode = "over"; state.shake = 0.3;
+  music.stop(); sfx.crash();
   try { navigator.vibrate && navigator.vibrate(90); } catch {}
   burst(state.dist + PX, state.py + PH / 2, 18, ["#FFE600", "#FF7F00", "#FFFFFF"], 220);
   const s = score(); const prevBest = Number(store.get("rrr_best_" + DAY, 0));
@@ -364,12 +402,13 @@ function crash(why) {
     $("overScore").textContent = s;
     $("overBest").textContent = s > prevBest ? L().newBest : L().yourBest(Math.max(prevBest, s));
     renderBoards(); showScreen("over");
+    if (s > prevBest && s > 0) sfx.fanfare();
   }, 800);
 }
 function jump() {
   if (state.mode !== "play" || state.countdown > 0) return;
-  if (state.grounded) { state.vy = JUMP; state.grounded = false; state.jumps = 1; puff(state.dist + PX, state.py, 5); }
-  else if (state.jumps < 2) { state.vy = JUMP2; state.jumps = 2; burst(state.dist + PX, state.py + 6, 6, ["#FFFFFF", "#FFB566"], 90); }
+  if (state.grounded) { state.vy = JUMP; state.grounded = false; state.jumps = 1; puff(state.dist + PX, state.py, 5); sfx.jump(); }
+  else if (state.jumps < 2) { state.vy = JUMP2; state.jumps = 2; burst(state.dist + PX, state.py + 6, 6, ["#FFFFFF", "#FFB566"], 90); sfx.jump2(); }
 }
 function puff(x, y, n) { for (let i = 0; i < n; i++) particles.push({ x, y, vx: (Math.random() - 0.7) * 70, vy: Math.random() * 40, life: 0.5, max: 0.5, r: 3 + Math.random() * 3, c: "rgba(220,230,225,", dust: true }); }
 function burst(x, y, n, cols, sp) { for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, v = sp * (0.4 + Math.random() * 0.6); particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.6, max: 0.6, r: 2 + Math.random() * 2, c: cols[i % cols.length] }); } }
@@ -384,7 +423,7 @@ function step(dt) {
   if (state.countdown > 0) {
     const before = Math.ceil(state.countdown); state.countdown -= dt; const after = Math.ceil(state.countdown);
     showToast(state.countdown > 0 ? String(after) : L().go, state.countdown > 0 ? 1100 : 700);
-    if (before !== after && after === 0) sendPresence(true);
+    if (before !== after) { if (after === 0) { sendPresence(true); sfx.beep(988); music.start(); } else sfx.beep(523); }
     return;
   }
   state.run += dt;
@@ -400,11 +439,11 @@ function step(dt) {
   const wasGrounded = state.grounded; state.grounded = false;
   for (const b of course.b) {
     if (right < b.x || left > b.x + b.w) continue;
-    for (const u of b.rtus) {
-      const top = b.h + u.h;
-      if (right > u.x && left < u.x + u.w) {
-        if (state.vy <= 0 && prevPy >= top - 2 && state.py <= top) { state.py = top; state.vy = 0; state.grounded = true; state.jumps = 0; }
-        else if (state.py < top - 6 && state.py + PH > b.h) { crash("rtu"); return; }
+    for (const o of b.obs) for (const [dx, bw, bh] of o.boxes) {
+      const bx = o.x + dx, top = b.h + bh;
+      if (right > bx && left < bx + bw) {
+        if (state.vy <= 0 && prevPy >= top - 2 && state.py <= top) { if (!state.grounded || state.py < top) { state.py = top; } state.vy = 0; state.grounded = true; state.jumps = 0; }
+        else if (state.py < top - 6 && state.py + PH > b.h) { crash(o.kind); return; }
       }
     }
     if (!state.grounded && state.vy <= 0 && prevPy >= b.h - 2 && state.py <= b.h) { state.py = b.h; state.vy = 0; state.grounded = true; state.jumps = 0; }
@@ -413,7 +452,7 @@ function step(dt) {
     for (const it of b.items) {
       if (it.got) continue;
       if (Math.abs(it.x - wx) < 22 && Math.abs(it.y - (state.py + PH / 2)) < 30) {
-        it.got = true; const pts = it.type === "wrench" ? 25 : 10; state.bonus += pts;
+        it.got = true; const pts = it.type === "wrench" ? 25 : 10; state.bonus += pts; it.type === "wrench" ? sfx.wrench() : sfx.coin();
         popups.push({ x: it.x, y: it.y, txt: "+" + pts, life: 0.8 });
         burst(it.x, it.y, 10, it.type === "wrench" ? ["#FF7F00", "#FFD089"] : ["#FFFFFF", "#BFE9FF"], 120);
       }
@@ -421,7 +460,7 @@ function step(dt) {
   }
   if (state.grounded && !wasGrounded) { state.land = 0.12; puff(wx, state.py, 6); }
   if (state.py < -90) { crash("fall"); return; }
-  sendPresence(false);
+  checkMilestone();
 }
 const popups = [];
 
@@ -523,22 +562,6 @@ function draw() {
   cx.fillStyle = hz; cx.fillRect(0, BASE - 120, VW, 160);
   // Buildings
   for (const b of course.b) { const x = b.x - cam; if (x > VW + 20 || x + b.w < -20) continue; drawBuilding(b, x); }
-  // Ghosts
-  if (net.ok && state.mode !== "home") {
-    const now = Date.now();
-    for (const [id, p] of Object.entries(net.players)) {
-      if (id === myId || p.st !== "play" || now - p.rt > 4000) continue;
-      const d = p.d + p.spd * Math.min(0.4, (now - p.rt) / 1000);
-      const gx = PX + (d - state.dist);
-      if (gx > -30 && gx < VW + 30) drawWorker(gx, sy(p.y), { alpha: 0.42, label: p.name, phase: (d / 26), air: false, ghost: true });
-      else {
-        const ahead = gx > VW; cx.font = "bold 11px system-ui, sans-serif"; cx.textAlign = ahead ? "right" : "left";
-        const txt = (ahead ? "" : "◀ ") + p.name + " " + (ahead ? "+" : "") + Math.round((d - state.dist) / 10) + (ahead ? " ▶" : "");
-        cx.fillStyle = "rgba(10,42,33,.7)"; const w = cx.measureText(txt).width + 10; const yy = 76 + (hashStr(id) % 6) * 18;
-        cx.fillRect(ahead ? VW - 6 - w : 6, yy - 12, w, 16); cx.fillStyle = "#FFB566"; cx.fillText(txt, ahead ? VW - 11 : 11, yy);
-      }
-    }
-  }
   // Player
   if (state.mode !== "home") drawWorker(PX, sy(state.py), { alpha: 1, phase: state.anim, air: !state.grounded, squash: state.land > 0 ? state.land / 0.12 : 0 });
   // Particles
@@ -596,7 +619,7 @@ function drawBuilding(b, x) {
     cx.globalAlpha = glow * 0.6; cx.fillStyle = rg; cx.beginPath(); cx.arc(lx, by, 9, 0, 7); cx.fill();
     cx.globalAlpha = 1; cx.fillStyle = col; cx.beginPath(); cx.ellipse(lx, by, 2.4, 3.4, 0, 0, 7); cx.fill();
   }
-  for (const u of b.rtus) drawRTU(u.x - state.dist, topY, u.w, u.h);
+  for (const o of b.obs) drawEquip(o.kind, o.x - state.dist, topY, o.w);
   for (const it of b.items) if (!it.got) drawItem(it, it.x - state.dist, sy(it.y));
   if (b.bolt) drawBolt(b.bolt, b.bolt.x - state.dist, topY);
 }
@@ -625,6 +648,86 @@ function drawRTU(x, roofTop, w, h) {
   cx.fillStyle = "#3B4649"; cx.beginPath(); cx.ellipse(fx, fy, 10, 3.6, 0, 0, 7); cx.fill();
   cx.strokeStyle = "#AEB8BA"; cx.lineWidth = 1.2; const a = state.t * 14;
   for (let k = 0; k < 3; k++) { const aa = a + k * 2.09; cx.beginPath(); cx.moveTo(fx, fy); cx.lineTo(fx + Math.cos(aa) * 9, fy + Math.sin(aa) * 3.2); cx.stroke(); }
+}
+function drawEquip(kind, x, roofTop, w) {
+  if (kind === "rtu") return drawRTU(x, roofTop, w, 32);
+  const shadow = (ww) => { cx.fillStyle = "rgba(0,0,0,.25)"; cx.beginPath(); cx.ellipse(x + ww / 2 + 3, roofTop, ww / 2 + 5, 3, 0, 0, 7); cx.fill(); };
+  const metal = (y0, y1, a = "#D5DCDD", b = "#9DA9AC") => { const g = cx.createLinearGradient(0, y0, 0, y1); g.addColorStop(0, a); g.addColorStop(1, b); return g; };
+  const label = (t, lx, ly) => { cx.fillStyle = "#2E3A3D"; cx.font = "bold 7px system-ui, sans-serif"; cx.textAlign = "center"; cx.fillText(t, lx, ly); };
+  if (kind === "exhaust") {           // upblast / mushroom exhaust fan on a curb
+    shadow(w);
+    cx.fillStyle = "#6B777A"; cx.fillRect(x + 3, roofTop - 6, w - 6, 6);                 // curb
+    cx.fillStyle = metal(roofTop - 16, roofTop - 6); cx.fillRect(x + 7, roofTop - 16, w - 14, 10);  // housing
+    cx.fillStyle = metal(roofTop - 25, roofTop - 15, "#E9EEEE", "#AEB8BA");
+    cx.beginPath(); cx.moveTo(x, roofTop - 15); cx.quadraticCurveTo(x + w / 2, roofTop - 32, x + w, roofTop - 15); cx.closePath(); cx.fill();  // dome hood
+    cx.strokeStyle = "rgba(60,72,76,.5)"; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(x + 2, roofTop - 15); cx.lineTo(x + w - 2, roofTop - 15); cx.stroke();
+    cx.fillStyle = "rgba(255,255,255,.5)"; cx.beginPath(); cx.ellipse(x + w * 0.38, roofTop - 21, 5, 1.6, -0.2, 0, 7); cx.fill();
+    return;
+  }
+  if (kind === "labfan") {            // lab exhaust: fan base + tall discharge stack + plume
+    shadow(w);
+    cx.fillStyle = metal(roofTop - 20, roofTop, "#C9D1D3", "#8D999C"); cx.fillRect(x, roofTop - 20, w, 20);
+    cx.strokeStyle = "rgba(60,72,76,.55)"; cx.lineWidth = 1; cx.strokeRect(x + 3, roofTop - 17, w - 6, 14);
+    cx.fillStyle = "#FF7F00"; cx.fillRect(x + 4, roofTop - 6, 6, 3);
+    const sx = x + 11;
+    cx.fillStyle = metal(roofTop - 66, roofTop - 20, "#EEF2F2", "#B3BDBF"); cx.fillRect(sx, roofTop - 66, 12, 46);
+    cx.fillStyle = "rgba(0,0,0,.15)"; cx.fillRect(sx + 8, roofTop - 66, 4, 46);
+    cx.fillStyle = "#FFD400"; cx.fillRect(sx, roofTop - 46, 12, 4); cx.fillStyle = "#222"; for (let k = 0; k < 3; k++) cx.fillRect(sx + 1 + k * 4, roofTop - 46, 2, 4);
+    cx.fillStyle = "#7E8A8D"; cx.fillRect(sx - 2, roofTop - 68, 16, 3);
+    for (let k = 0; k < 3; k++) {     // vapor plume
+      const ph = (state.t * 0.6 + k / 3) % 1;
+      cx.fillStyle = `rgba(230,240,238,${0.35 * (1 - ph)})`; cx.beginPath(); cx.arc(sx + 6 + ph * 10, roofTop - 72 - ph * 30, 4 + ph * 9, 0, 7); cx.fill();
+    }
+    return;
+  }
+  if (kind === "cu") {                // condensing unit: coil sides, top fan grille
+    shadow(w);
+    const y = roofTop - 30;
+    cx.fillStyle = metal(y, roofTop, "#E1E6E6", "#A6B1B3"); cx.fillRect(x, y, w, 30);
+    cx.strokeStyle = "rgba(70,82,86,.45)"; cx.lineWidth = 1;
+    for (let lx = x + 3; lx < x + w - 2; lx += 2.5) { cx.beginPath(); cx.moveTo(lx, y + 6); cx.lineTo(lx, roofTop - 4); cx.stroke(); }
+    cx.fillStyle = "#8F9B9E"; cx.fillRect(x, y, w, 4);
+    cx.fillStyle = "#3B4649"; cx.beginPath(); cx.ellipse(x + w / 2, y, w * 0.38, 3.4, 0, 0, 7); cx.fill();
+    cx.strokeStyle = "#AEB8BA"; cx.lineWidth = 1.1; const a = state.t * 16;
+    for (let k = 0; k < 3; k++) { const aa = a + k * 2.09; cx.beginPath(); cx.moveTo(x + w / 2, y); cx.lineTo(x + w / 2 + Math.cos(aa) * w * 0.34, y + Math.sin(aa) * 3); cx.stroke(); }
+    cx.fillStyle = "#D7DEDF"; cx.fillRect(x + w - 12, roofTop - 13, 9, 8); label("CU", x + w - 7.5, roofTop - 7);
+    return;
+  }
+  if (kind === "mau") {               // make-up air unit: long box, intake hood, access doors
+    shadow(w);
+    const y = roofTop - 38;
+    cx.fillStyle = "#59656A"; cx.fillRect(x - 2, roofTop - 4, w + 4, 4);
+    cx.fillStyle = metal(y, roofTop, "#DCE2E3", "#A3AEB0"); cx.fillRect(x + 14, y, w - 14, 34);
+    cx.fillStyle = "#C3CBCD"; cx.beginPath(); cx.moveTo(x + 14, y + 4); cx.lineTo(x, y + 12); cx.lineTo(x, roofTop - 10); cx.lineTo(x + 14, roofTop - 6); cx.fill();   // hood
+    cx.strokeStyle = "rgba(60,72,76,.5)"; cx.lineWidth = 1;
+    for (let ly = y + 14; ly < roofTop - 10; ly += 3) { cx.beginPath(); cx.moveTo(x + 2, ly); cx.lineTo(x + 12, ly); cx.stroke(); }
+    for (let dx = x + 20; dx < x + w - 14; dx += 20) { cx.strokeRect(dx, y + 5, 16, 24); cx.fillStyle = "#6E7A7D"; cx.fillRect(dx + 12, y + 15, 2, 5); }
+    cx.fillStyle = "#FF7F00"; cx.fillRect(x + w - 14, y + 5, 10, 3); label("MAU", x + w - 9, roofTop - 7);
+    cx.fillStyle = "rgba(255,255,255,.35)"; cx.fillRect(x + 14, y, w - 14, 2);
+    return;
+  }
+  if (kind === "duct") {              // insulated rectangular duct run on unistrut stands
+    const y = roofTop - 30;
+    for (let sx = x + 8; sx < x + w - 4; sx += 34) { cx.fillStyle = "#4B585C"; cx.fillRect(sx, y + 14, 3, 16); cx.fillRect(sx - 4, roofTop - 2, 11, 2); cx.fillRect(sx - 3, y + 13, 9, 2); }
+    cx.fillStyle = metal(y, y + 14, "#E4E9EA", "#A9B4B6"); cx.fillRect(x, y, w, 14);
+    cx.fillStyle = "rgba(255,255,255,.45)"; cx.fillRect(x, y, w, 2);
+    cx.strokeStyle = "rgba(60,72,76,.55)"; cx.lineWidth = 1.2;
+    for (let fx = x + 18; fx < x + w; fx += 28) { cx.beginPath(); cx.moveTo(fx, y - 1); cx.lineTo(fx, y + 15); cx.stroke(); }   // flanges
+    cx.fillStyle = "#2E3A3D"; cx.font = "bold 6px system-ui, sans-serif"; cx.textAlign = "left"; cx.fillText("SUPPLY AIR →", x + 4, y + 10);
+    return;
+  }
+  if (kind === "pipe") {              // pipe rack: insulated chilled water + gas line on supports
+    const y = roofTop - 18;
+    for (let sx = x + 6; sx < x + w - 2; sx += 30) { cx.fillStyle = "#4B585C"; cx.fillRect(sx, y + 4, 3, 14); cx.fillRect(sx - 5, y + 3, 13, 2); }
+    const pipeRow = (py, r, a, b, band) => {
+      const g = cx.createLinearGradient(0, py - r, 0, py + r); g.addColorStop(0, a); g.addColorStop(1, b);
+      cx.fillStyle = g; cx.fillRect(x, py - r, w, r * 2);
+      cx.fillStyle = band; for (let bx = x + 12; bx < x + w; bx += 40) cx.fillRect(bx, py - r, 8, r * 2);
+    };
+    pipeRow(y + 1, 4, "#FFFFFF", "#C9D1D3", "#2E7DD1");      // insulated CHW (blue label bands)
+    pipeRow(y - 6, 2.5, "#FFE066", "#C9A400", "#FFE066");    // gas line (yellow)
+    return;
+  }
 }
 function drawItem(it, x, y) {
   const bob = Math.sin(state.t * 3 + it.x) * 2.5; y += bob;
@@ -766,12 +869,122 @@ function buildHowSteps() {
       if (kind === "tap") { drawWorker(24, 40 - 6, { phase: 0.6, air: true, scale: 0.85 }); g.font = "14px sans-serif"; g.textAlign = "center"; g.fillText("👆", 44, 14); }
       if (kind === "double") { drawWorker(24, 40 - 12, { phase: 0.6, air: true, scale: 0.85 }); g.fillStyle = "#FFB566"; g.beginPath(); g.arc(24, 40 - 8, 2, 0, 7); g.arc(18, 40 - 4, 1.5, 0, 7); g.fill(); g.font = "11px sans-serif"; g.textAlign = "center"; g.fillText("👆👆", 40, 12); }
       if (kind === "items") { drawItem({ type: "filter", x: 0 }, 16, 24); drawItem({ type: "wrench", x: 0 }, 37, 26); }
-      if (kind === "rtu") { drawRTU(12, 40, 30, 20); drawWorker(26, 20, { phase: 1, air: false, scale: 0.8 }); }
+      if (kind === "rtu") { g.save(); g.translate(0, 40); g.scale(0.62, 0.62); g.translate(0, -40); drawEquip("exhaust", 4, 40, 28); drawEquip("cu", 40, 40, 38); g.restore(); drawWorker(26, 18, { phase: 1, air: true, scale: 0.7 }); }
       if (kind === "bolt") { g.save(); g.translate(26, 8); g.scale(0.55, 0.55); g.translate(-26, -8); drawBolt({ phase: 2.85, x: 0 }, 26, 66, 8); g.restore(); }
       if (kind === "speed") { g.strokeStyle = "#FFB566"; g.lineWidth = 2; for (let k = 0; k < 3; k++) { g.beginPath(); g.moveTo(4, 20 + k * 6); g.lineTo(16 - k * 3, 20 + k * 6); g.stroke(); } drawWorker(30, 40, { phase: 2, air: false, scale: 0.85 }); }
     } finally { cx = prev; }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Audio: chiptune carols (public domain) + sound effects, all synthesized
+// ---------------------------------------------------------------------------
+const NOTE = { C: 0, "C#": 1, D: 2, "D#": 3, E: 4, F: 5, "F#": 6, G: 7, "G#": 8, A: 9, "A#": 10, B: 11 };
+const mtof = (m) => 440 * Math.pow(2, (m - 69) / 12);
+const midi = (n) => { const m = n.match(/^([A-G]#?)(\d)$/); return (Number(m[2]) + 1) * 12 + NOTE[m[1]]; };
+function parseMel(str) { const out = []; for (const tok of str.trim().split(/\s+/)) { const [n, d] = tok.split(":"); out.push([n === "-" ? null : midi(n), Number(d)]); } return out; }
+const SONGS = [
+  { // Jingle Bells (1857)
+    mel: parseMel(`E5:2 E5:2 E5:4 E5:2 E5:2 E5:4 E5:2 G5:2 C5:3 D5:1 E5:8 F5:2 F5:2 F5:3 F5:1 F5:2 E5:2 E5:2 E5:1 E5:1 E5:2 D5:2 D5:2 E5:2 D5:4 G5:4
+                   E5:2 E5:2 E5:4 E5:2 E5:2 E5:4 E5:2 G5:2 C5:3 D5:1 E5:8 F5:2 F5:2 F5:3 F5:1 F5:2 E5:2 E5:2 E5:1 E5:1 G5:2 G5:2 F5:2 D5:2 C5:8`),
+    chords: ["C", "C", "F", "G", "C", "C", "F", "G"] },
+  { // Deck the Halls (traditional)
+    mel: parseMel(`G5:6 F5:2 E5:4 D5:4 C5:4 D5:4 E5:4 C5:4 D5:2 E5:2 F5:2 D5:2 E5:6 D5:2 C5:4 B4:4 C5:8 -:8
+                   G5:6 F5:2 E5:4 D5:4 C5:4 D5:4 E5:4 C5:4 D5:2 E5:2 F5:2 D5:2 E5:6 D5:2 C5:4 B4:4 C5:8 -:8
+                   D5:6 E5:2 F5:4 D5:4 E5:6 F5:2 G5:4 D5:4 E5:2 F#5:2 G5:4 A5:2 B5:2 C6:4 B5:4 A5:4 G5:8
+                   G5:6 F5:2 E5:4 D5:4 C5:4 D5:4 E5:4 C5:4 A5:2 A5:2 A5:2 A5:2 G5:6 F5:2 E5:4 D5:4 C5:8 -:8`),
+    chords: ["C", "C", "G", "C", "C", "C", "G", "C", "G", "C", "D", "G", "C", "C", "F", "C"] },
+  { // We Wish You a Merry Christmas (traditional), played in 4/4 swing feel
+    mel: parseMel(`G4:4 C5:4 C5:2 D5:2 C5:2 B4:2 A4:4 A4:4 A4:4 D5:4 D5:2 E5:2 D5:2 C5:2 B4:4 G4:4 G4:4 E5:4 E5:2 F5:2 E5:2 D5:2 C5:4 A4:4 G4:2 G4:2 A4:4 D5:4 B4:4 C5:8 -:8`),
+    chords: ["C", "F", "D", "G", "E", "A", "F", "C"] },
+];
+const CHORD = { C: [0, 4, 7], F: [5, 9, 12], G: [7, 11, 14], D: [2, 6, 9], E: [4, 8, 11], A: [9, 12, 16] };
+for (const sg of SONGS) { sg.steps = []; let t = 0; for (const [m, d] of sg.mel) { sg.steps[t] = m === null ? null : [m, d]; t += d; } sg.len = t; }
+
+const audio = { ctx: null, master: null, music: null, sfx: null, filter: null, noise: null, on: store.get("rrr_sound", "1") === "1" };
+function audioInit() {
+  const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  if (!audio.ctx) {
+    const c = new AC(); audio.ctx = c;
+    audio.master = c.createGain(); audio.master.gain.value = audio.on ? 0.7 : 0; audio.master.connect(c.destination);
+    audio.filter = c.createBiquadFilter(); audio.filter.type = "lowpass"; audio.filter.frequency.value = 2200; audio.filter.connect(audio.master);
+    audio.music = c.createGain(); audio.music.gain.value = 0.32; audio.music.connect(audio.filter);
+    const dl = c.createDelay(); dl.delayTime.value = 0.19; const fb = c.createGain(); fb.gain.value = 0.28; const wet = c.createGain(); wet.gain.value = 0.25;
+    audio.echo = c.createGain(); audio.echo.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(wet); wet.connect(audio.music);
+    audio.sfx = c.createGain(); audio.sfx.gain.value = 0.5; audio.sfx.connect(audio.master);
+    const buf = c.createBuffer(1, c.sampleRate * 0.5, c.sampleRate); const d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; audio.noise = buf;
+  }
+  if (audio.ctx.state !== "running") audio.ctx.resume();
+}
+function tone(freq, t, dur, { type = "square", gain = 0.2, dest = audio.music, slide = 0, attack = 0.005, echo = false } = {}) {
+  const c = audio.ctx; if (!c) return;
+  const o = c.createOscillator(), g = c.createGain(); o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq * slide), t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(dest); if (echo && audio.echo) g.connect(audio.echo); o.start(t); o.stop(t + dur + 0.02);
+}
+function noiseHit(t, dur, { gain = 0.2, type = "highpass", freq = 7000, dest = audio.music } = {}) {
+  const c = audio.ctx; if (!c) return;
+  const s = c.createBufferSource(); s.buffer = audio.noise; const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+  const g = c.createGain(); g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(f); f.connect(g); g.connect(dest); s.start(t); s.stop(t + dur + 0.02);
+}
+const music = {
+  timer: null, step: 0, next: 0, song: 0, pendingSong: null,
+  start() { if (!audio.ctx) return; this.stop(); this.step = 0; this.song = 0; this.pendingSong = null; this.next = audio.ctx.currentTime + 0.05; this.timer = setInterval(() => this.tick(), 25); },
+  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; },
+  intensity() { return Math.max(0, Math.min(1, (state.speed - V0) / (VMAX - V0))); },
+  bpm() { return 116 + this.intensity() * 80; },                 // music speeds up with the runner
+  tick() {
+    const c = audio.ctx; if (!c) return;
+    const I = this.intensity();
+    audio.filter.frequency.setTargetAtTime(1800 + I * 7000, c.currentTime, 0.3);   // brighter as you go faster
+    while (this.next < c.currentTime + 0.12) { this.play(this.step, this.next, I); this.next += 60 / this.bpm() / 4; this.step++; }
+  },
+  play(n, t, I) {
+    let sg = SONGS[this.song]; let s = n % sg.len;
+    if (s === 0 && this.pendingSong !== null && n > 0) { this.song = this.pendingSong; this.pendingSong = null; this.step = 0; n = 0; sg = SONGS[this.song]; s = 0; }
+    const st = 60 / this.bpm() / 4;
+    const ev = sg.steps[s];
+    if (ev) tone(mtof(ev[0]), t, Math.max(0.08, ev[1] * st * 0.9), { type: "square", gain: 0.13, echo: true });
+    const ch = CHORD[sg.chords[Math.floor(s / 16) % sg.chords.length]], root = 36 + ch[0];
+    const b = s % 16;
+    if (b === 0 || b === 8) tone(mtof(root), t, st * 3, { type: "triangle", gain: 0.32 });
+    if (b === 4 || b === 12) tone(mtof(root + 12), t, st * 2, { type: "triangle", gain: 0.22 });
+    if (I > 0.3 && b % 2 === 1) tone(mtof(72 + ch[(b >> 1) % 3]), t, st * 0.9, { type: "square", gain: 0.035 + I * 0.03 });   // arpeggio fades in
+    if (b === 0 || b === 8 || (I > 0.55 && b === 10)) tone(140, t, 0.16, { type: "sine", gain: 0.5, slide: 0.3 });             // kick
+    if (b === 4 || b === 12) noiseHit(t, 0.12, { gain: 0.18, type: "bandpass", freq: 1800 });                                    // snare
+    if (b % 2 === 0 || I > 0.6) noiseHit(t, 0.03, { gain: b % 4 === 2 ? 0.08 : 0.05 });                                          // hats (16ths when fast)
+    if (b === 0 && Math.floor(s / 16) % 4 === 0) noiseHit(t, 0.4, { gain: 0.05, type: "highpass", freq: 9000 });               // sleigh-bell shimmer
+  },
+};
+const sfx = {
+  now() { return audio.ctx ? audio.ctx.currentTime : 0; },
+  jump() { tone(392, this.now(), 0.14, { type: "square", gain: 0.12, dest: audio.sfx, slide: 2 }); },
+  jump2() { tone(587, this.now(), 0.14, { type: "square", gain: 0.12, dest: audio.sfx, slide: 2 }); },
+  coin() { const t = this.now(); tone(988, t, 0.07, { gain: 0.12, dest: audio.sfx }); tone(1319, t + 0.07, 0.16, { gain: 0.12, dest: audio.sfx }); },
+  wrench() { const t = this.now(); [784, 988, 1175, 1568].forEach((f, i) => tone(f, t + i * 0.05, 0.12, { gain: 0.11, dest: audio.sfx })); },
+  beep(f) { tone(f, this.now(), 0.18, { type: "square", gain: 0.15, dest: audio.sfx }); },
+  crash() { const t = this.now(); tone(440, t, 0.5, { type: "sawtooth", gain: 0.18, dest: audio.sfx, slide: 0.25 }); noiseHit(t, 0.35, { gain: 0.3, type: "lowpass", freq: 900, dest: audio.sfx }); },
+  levelUp() { const t = this.now(); [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, t + i * 0.06, 0.14, { gain: 0.12, dest: audio.sfx })); },
+  fanfare() { const t = this.now(); [[523, 0], [659, 0.12], [784, 0.24], [1047, 0.36], [784, 0.54], [1047, 0.66]].forEach(([f, d]) => tone(f, t + d, d > 0.6 ? 0.5 : 0.14, { gain: 0.13, dest: audio.sfx })); },
+};
+let nextMilestone = 400;
+function checkMilestone() {
+  const sc = score();
+  if (sc >= nextMilestone) {
+    nextMilestone += 400; sfx.levelUp(); showToast(L().faster, 900);
+    music.pendingSong = (music.song + 1) % SONGS.length;     // switch carol at the end of the phrase
+  }
+}
+function setSound(on) {
+  audio.on = on; store.set("rrr_sound", on ? "1" : "0"); $("mute").textContent = on ? "🔊" : "🔇";
+  if (audio.master) audio.master.gain.setTargetAtTime(on ? 0.7 : 0, audio.ctx.currentTime, 0.05);
+}
+$("mute").addEventListener("pointerdown", (e) => e.stopPropagation());
+$("mute").addEventListener("click", (e) => { e.stopPropagation(); audioInit(); setSound(!audio.on); });
+setSound(audio.on);
+document.addEventListener("visibilitychange", () => { if (document.hidden) music.stop(); });
 
 // ---------------------------------------------------------------------------
 // Loop + input + screen flow
@@ -789,7 +1002,7 @@ resetCourse(); for (let i = 0; i < 8; i++) genNext();
 requestAnimationFrame(frame);
 
 cv.addEventListener("pointerdown", (e) => { e.preventDefault(); jump(); });
-window.addEventListener("keydown", (e) => { if ((e.code === "Space" || e.code === "ArrowUp") && state.mode === "play") { e.preventDefault(); jump(); } });
+window.addEventListener("keydown", (e) => { if ((e.code === "Space" || e.code === "ArrowUp") && state.mode === "play") { e.preventDefault(); jump(); } if (e.code === "KeyM") setSound(!audio.on); });
 
 $("name").value = store.get("rrr_name", "");
 function toHow() {
